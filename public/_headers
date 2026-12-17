@@ -1,0 +1,10 @@
+/daybook-reminders-sw.js
+  Cache-Control: no-cache, no-store, must-revalidate
+/manifest.webmanifest
+  Cache-Control: no-cache
+/daybook-pwa.js
+  Cache-Control: no-cache
+/daybook.js
+  Cache-Control: no-cache
+/
+  Cache-Control: no-cache
