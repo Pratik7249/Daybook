@@ -134,7 +134,7 @@ window.daybookBridge={
  replace:(payload)=>{const next=JSON.parse(payload);if(!next||!next.workspaces||!Object.hasOwn(next.workspaces,next.workspace)||!Array.isArray(next.logs)||!Array.isArray(next.skills)||!Array.isArray(next.goals)||!Array.isArray(next.saved))throw Error('Invalid Daybook snapshot');state=next;state.capture??=[];state.pins??=[];selectedNote=null;activeDb=null;$('#detail').hidden=true;if($('#modal').open)closeForm();render()},
  editing:()=>!!(document.activeElement?.matches('input,textarea,select,[contenteditable],[role=combobox][aria-expanded=true]')||$('#modal').open||!$('#detail').hidden),
  export:exportData
-};window.dispatchEvent(new Event('daybook:ready'));
+};
 // Daybook v6: progressively enhanced, theme-aware select controls.
 (function installControls(){
   const root=document.querySelector('#daybook-root')||document.body;
@@ -199,3 +199,119 @@ window.daybookBridge={
  if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.getRegistration('/').then(r=>{if(r?.active)sw=r}).catch(()=>{});
  setInterval(tick,15000);window.addEventListener('focus',tick);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()});render();
 })();
+
+// V7.4: owner-only live website inbox. The server-confirmed feed stays in memory,
+// separate from the existing private Daybook snapshot. Only explicit CRM imports persist.
+(function installPortfolioInbox(){
+ let feed={status:'signed-out',leads:[]},expanded=new Set();
+ const renderBeforePortfolio=render;
+ const validId=id=>typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
+ const when=ms=>new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short',hour12:true}).format(new Date(ms))+' IST';
+ function imported(id){
+  for(const [workspace,w] of Object.entries(state.workspaces)){
+   const record=(w.leads||[]).find(l=>l.portfolioLeadId===id||l.id==='portfolio-'+id);
+   if(record)return {workspace,record};
+  }
+  return null;
+ }
+ function connectionLabel(){return {
+  'signed-out':'Sign in to view enquiries','unconfigured':'Firebase is not configured','loading':'Connecting to Firestore',
+  'waiting':'Waiting for server connection','denied':'Access denied','workspace-error':'Cloud workspace unavailable',
+  'error':'Connection failed','live':'Live · Firestore','preview':'Design preview · sample data'
+ }[feed.status]||'Not connected'}
+ function canImport(){return feed.status==='live'&&window.daybookCloud?.active&&!window.daybookCloud?.loading&&window.daybookCloud.canImport?.()===true}
+ function statusMessage(){
+  const messages={
+   'signed-out':'Sign in to your private Daybook account to see incoming website enquiries.',
+   'unconfigured':'Set the existing Daybook Firebase environment variables and rebuild.',
+   'loading':'Waiting for the first confirmed Firestore result…',
+   'waiting':'Waiting for a live connection. Cached enquiry data is not displayed.',
+   'denied':'Your account cannot read portfolio_leads. Publish the owner-only rules patch, then retry.',
+   'workspace-error':'Restore your private Daybook workspace connection first.',
+   'error':'The website inbox could not connect. Check your connection and retry.'
+  };
+  return (messages[feed.status]||'The website inbox is unavailable.')+(feed.status==='error'&&feed.code?' ('+feed.code+')':'')
+ }
+ function liveStatus(){
+  return '<span class="portfolio-connection '+(feed.status==='live'?'is-live':'')+'"><i></i>'+esc(connectionLabel())+'</span>';
+ }
+ function statsView(){
+  const live=feed.status==='live'||feed.status==='preview',added=feed.leads.filter(l=>imported(l.id)).length;
+  const values=live?[feed.leads.length,feed.leads.length-added,added]:['—','—','—'];
+  return '<div class="portfolio-metrics">'+['Website enquiries','Awaiting pipeline','Added to CRM'].map((label,i)=>'<article class="panel portfolio-metric"><div class="muted">'+esc(label)+'</div><strong>'+esc(values[i])+'</strong><small>'+esc(feed.limited?'Latest 100 received':'Recent website submissions')+'</small></article>').join('')+'</div>';
+ }
+ function serviceSummary(){
+  if(!feed.leads.length)return '';
+  const counts=Object.entries(feed.leads.reduce((map,l)=>{map[l.service]=(map[l.service]||0)+1;return map;},Object.create(null))).sort((a,b)=>b[1]-a[1]);
+  return '<section class="panel portfolio-service"><div class="panelhead"><div><h2>Enquiries by service</h2><p>Based on displayed website submissions</p></div></div>'+
+    counts.map(([name,count])=>'<div class="portfolio-service-row"><span>'+esc(name)+'</span><div class="bar"><i style="width:'+count/feed.leads.length*100+'%"></i></div><b>'+count+'</b></div>').join('')+'</section>';
+ }
+ function leadRow(l){
+  const inCrm=imported(l.id),key=esc(l.id),action=inCrm
+   ? '<button type="button" data-portfolio-open="'+key+'">Open in CRM</button>'
+   : '<button type="button" class="primary" data-portfolio-add="'+key+'" '+(canImport()?'':'disabled')+'>Add to pipeline</button>';
+  return '<article class="portfolio-lead-row"><div class="portfolio-lead-main"><div class="portfolio-name">'+esc(l.name)+'</div><div class="portfolio-contact">'+esc(l.email)+(l.phone?' · '+esc(l.phone):'')+'</div><details data-portfolio-detail="'+key+'" '+(expanded.has(l.id)?'open':'')+'><summary>Project requirements</summary><div class="portfolio-brief">'+esc(l.brief)+'</div></details></div><div class="portfolio-lead-service"><span class="portfolio-service-tag">'+esc(l.service)+'</span><small>'+esc(when(l.createdAt))+'</small></div><div class="portfolio-actions"><span class="portfolio-lead-state '+(inCrm?'is-imported':'')+'">'+(inCrm?esc(inCrm.record.status)+' · CRM':'New enquiry')+'</span>'+action+'</div></article>';
+ }
+ function inbox(){
+  const showRows=feed.status==='live'||feed.status==='preview';
+  return '<section class="panel portfolio-inbox"><div class="panelhead portfolio-inbox-head"><div><h2>Website enquiries</h2><p>'+esc(feed.limited?'Latest 100 · newest first':'Freelance portfolio · newest first')+'</p></div>'+liveStatus()+'</div>'+
+   (!showRows?'<div class="portfolio-empty"><p>'+esc(statusMessage())+'</p>'+(['denied','error','waiting'].includes(feed.status)?'<button type="button" data-portfolio-retry>Retry connection</button>':'')+'</div>'
+   : !feed.leads.length?'<div class="portfolio-empty"><p>No website enquiries yet. New submissions will appear here automatically.</p></div>'
+   : '<div class="portfolio-list">'+feed.leads.map(leadRow).join('')+'</div>')+
+   '<p id="portfolio-inbox-message" class="portfolio-message small muted" role="status" aria-live="polite"></p></section>';
+ }
+ function liveContent(){return (page==='Analytics'?statsView()+'<div class="portfolio-analytics-grid">'+inbox()+serviceSummary()+'</div><section class="panel portfolio-traffic"><h2>Website traffic</h2><p class="muted">Visitor tracking is not connected yet. Only real enquiry data is shown above.</p></section>':inbox())}
+ function message(t){const target=$('#portfolio-inbox-message');if(target)target.textContent=t}
+ function refreshPanel(){
+  const target=$('#portfolio-live-content');if(!target)return;
+  target.innerHTML=liveContent();
+  target.querySelectorAll('[data-portfolio-detail]').forEach(d=>{d.addEventListener('toggle',()=>{if(d.open)expanded.add(d.dataset.portfolioDetail);else expanded.delete(d.dataset.portfolioDetail)})});
+  target.querySelectorAll('[data-portfolio-add]').forEach(b=>b.addEventListener('click',()=>addLead(b.dataset.portfolioAdd)));
+  target.querySelectorAll('[data-portfolio-open]').forEach(b=>b.addEventListener('click',()=>openLead(b.dataset.portfolioOpen)));
+  target.querySelector('[data-portfolio-retry]')?.addEventListener('click',()=>window.daybookPortfolioRetry?.());
+ }
+ function openLead(id){
+  if(feed.status!=='live'&&feed.status!=='preview')return;
+  const match=imported(id);if(!match)return;
+  state.workspace=match.workspace;save();go('Pipeline');detailLead(match.record.id);
+ }
+ function addLead(id){
+  if(!canImport()||!validId(id)){message('Sync your private workspace before adding this enquiry.');return;}
+  const l=feed.leads.find(row=>row.id===id);if(!l||!l.pipeline)return;
+  if(imported(id)){refreshPanel();message('This enquiry is already in your CRM.');return;}
+  // Use the existing Freelancing workspace. If absent, create only that workspace.
+  const existing=state.workspaces.Freelancing;const w=existing||blank();
+  const hadLeads=Array.isArray(w.leads);if(!hadLeads)w.leads=[];
+  if(!existing)state.workspaces.Freelancing=w;
+  const record={...l.pipeline,history:[{text:'Imported from freelance portfolio',date:today}]};
+  w.leads.unshift(record);
+  // Existing cloud snapshot limit. Roll back instead of producing an unsyncable record.
+  if(new TextEncoder().encode(JSON.stringify(state)).length>800000){
+   w.leads.shift();if(!existing)delete state.workspaces.Freelancing;else if(!hadLeads)delete w.leads;
+   message('Workspace is near its cloud storage limit. Export or archive older records first.');return;
+  }
+  save();render();message('Added to Freelancing pipeline · cloud sync queued.');
+ }
+ render=function(){
+  if(page==='Analytics'){
+   nav();$('#view').innerHTML=heading('Portfolio analytics','Website enquiries and pipeline performance.')+'<div id="portfolio-live-content"></div>';
+   refreshPanel();return;
+  }
+  renderBeforePortfolio();
+  if(page==='Enquiries'){
+   const parent=$('#view'),head=parent.querySelector('.heading');
+   const html='<div id="portfolio-live-content"></div>';
+   if(head)head.insertAdjacentHTML('afterend',html);else parent.insertAdjacentHTML('afterbegin',html);
+   refreshPanel();
+  }
+ };
+ window.daybookBridge.setPortfolio=next=>{
+  const newStatus=next?.status||'error';
+  feed={status:newStatus,leads:(newStatus==='live'||newStatus==='preview')&&Array.isArray(next.leads)?next.leads.filter(l=>validId(l.id)):[],limited:!!next.limited,code:next.code||''};
+  if(!['live','preview'].includes(newStatus))expanded.clear();
+  // Redraw only website inbox content, not a user's active CRM detail form or other page.
+  refreshPanel();
+ };
+ render();
+})();
+window.dispatchEvent(new Event('daybook:ready'));

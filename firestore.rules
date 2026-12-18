@@ -19,6 +19,12 @@ service cloud.firestore {
       allow update: if owner(uid) && valid() && request.resource.data.revision == resource.data.revision + 1;
       allow list, delete: if false;
     }
+    // Read-only website inbox. The portfolio Worker still writes using its own IAM identity.
+    match /portfolio_leads/{leadId} {
+      allow get: if request.auth != null && owner(request.auth.uid);
+      allow list: if request.auth != null && owner(request.auth.uid) && request.query.limit <= 100;
+      allow create, update, delete: if false;
+    }
     match /{document=**} { allow read, write: if false; }
   }
 }

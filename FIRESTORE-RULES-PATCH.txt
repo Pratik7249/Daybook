@@ -1,0 +1,19 @@
+In Firebase Console -> Firestore Database -> Rules, keep your existing published rules.
+For the existing Daybook owner(uid) function (verified email + authenticated UID),
+paste just this block INSIDE match /databases/{database}/documents, immediately
+before the existing recursive deny-all match. Do not replace the owner function,
+the daybookUsers snapshot match, or your actual configured owner email.
+
+    match /portfolio_leads/{leadId} {
+      allow get: if request.auth != null && owner(request.auth.uid);
+      allow list: if request.auth != null && owner(request.auth.uid) && request.query.limit <= 100;
+      allow create, update, delete: if false;
+    }
+
+The portfolio Worker writes through its IAM identity. The Daybook browser only
+reads the latest 100 documents as its verified owner; it never writes or deletes
+portfolio_leads or reads portfolio_inquiry_limits. The recursive deny-all remains.
+If your deployed owner(uid) function no longer verifies the exact owner email,
+do not use the above until you confirm its access restriction; alternatively
+restrict get/list to your actual authenticated Firebase owner's UID and verified
+email. Never allow public list or get, or permit all signed-in users.
